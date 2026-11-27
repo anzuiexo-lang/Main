@@ -162,12 +162,12 @@ new("UIGradient", {
 
 local topbar = new("Frame", {Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Parent = main})
 local title = new("TextLabel", {
-	Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(14, 0),
+	Size = UDim2.new(1, -100, 1, 0), Position = UDim2.fromOffset(14, 0),
 	BackgroundTransparency = 1, RichText = true, Text = "",
 	Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = topbar,
 })
 onAccent(function()
-	title.Text = string.format('<font color="#%s">My Hub</font> <font color="#969696">| v6.0.0</font>', THEME.Accent:ToHex())
+	title.Text = string.format('<font color="#%s">My Hub</font> <font color="#969696">| v7.0.0</font>', THEME.Accent:ToHex())
 end)
 
 local titleLine = new("Frame", {Size = UDim2.new(1, -16, 0, 2), Position = UDim2.fromOffset(8, 36), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = main}, {pill()})
@@ -440,9 +440,10 @@ local Hub = {Tabs = {}, Current = nil, Notify = Notify}
 local function moveSelector(animate)
 	local c = Hub.Current
 	if not c or not c.Button.Visible then selector.Visible = false return end
+	local wasVisible = selector.Visible
 	selector.Visible = true
 	local pos = UDim2.fromOffset(8, c.Button.AbsolutePosition.Y - main.AbsolutePosition.Y)
-	if animate then tween(selector, 0.3, {Position = pos}, QUINT) else selector.Position = pos end
+	if animate and wasVisible then tween(selector, 0.3, {Position = pos}, QUINT) else selector.Position = pos end
 end
 local function moveSelectorLater(animate)
 	task.defer(function() task.wait() moveSelector(animate) end)
@@ -451,11 +452,13 @@ end
 tabSearch:GetPropertyChangedSignal("Text"):Connect(function()
 	local q = tabSearch.Text:lower()
 	for _, t in ipairs(Hub.Tabs) do
-		t.Button.Visible = q == "" or t.Name:lower():find(q, 1, true) ~= nil
+		t.Button.Visible = not t.Hidden and (q == "" or t.Name:lower():find(q, 1, true) ~= nil)
 	end
 	moveSelectorLater(true)
 end)
 sidebar:GetPropertyChangedSignal("CanvasPosition"):Connect(function() moveSelector(false) end)
+
+local onTabChanged = function() end
 
 local function selectTab(tab, instant)
 	if Hub.Current == tab then return end
@@ -465,7 +468,9 @@ local function selectTab(tab, instant)
 		old.Holder.Visible = false
 		tween(old.Label, 0.2, {TextColor3 = THEME.SubText})
 	end
+	Hub.Previous = old
 	Hub.Current = tab
+	onTabChanged()
 	tween(tab.Label, 0.2, {TextColor3 = THEME.Text})
 	tab.Holder.Visible = true
 	if instant then
@@ -476,6 +481,68 @@ local function selectTab(tab, instant)
 		tween(tab.Holder, 0.3, {GroupTransparency = 0, Position = UDim2.fromOffset(0, 0)}, QUINT)
 	end
 	moveSelector(not instant)
+end
+
+----------------------------------------------------------------
+-- Tombol gear (Settings) di topbar, kiri tombol X
+----------------------------------------------------------------
+local gearBtn = new("TextButton", {
+	Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -64, 0, 5),
+	Text = "", AutoButtonColor = false, Parent = topbar,
+}, {corner(7)})
+themed(gearBtn, "BackgroundColor3", "Item")
+local gearIcon = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, Parent = gearBtn,
+})
+local gearParts = {}
+local function gearPart(props, children)
+	local f = new("Frame", props, children)
+	f.BorderSizePixel = 0
+	f.BackgroundColor3 = THEME.SubText
+	table.insert(gearParts, f)
+	return f
+end
+for _, rot in ipairs({0, 45, 90, 135}) do
+	gearPart({
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(3, 18), Rotation = rot, Parent = gearIcon,
+	})
+end
+gearPart({
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(12, 12), Parent = gearIcon,
+}, {pill()})
+local gearHole = new("Frame", {
+	AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(5, 5), BorderSizePixel = 0, Parent = gearIcon,
+}, {pill()})
+themed(gearHole, "BackgroundColor3", "Item")
+
+local gearHover, gearActive = false, false
+local function updateGear()
+	local col = gearActive and THEME.Accent or (gearHover and THEME.Text or THEME.SubText)
+	for _, part in ipairs(gearParts) do tween(part, 0.2, {BackgroundColor3 = col}) end
+	local bg = gearHover and THEME.ItemHover or THEME.Item
+	tween(gearBtn, 0.2, {BackgroundColor3 = bg})
+	tween(gearHole, 0.2, {BackgroundColor3 = bg})
+	tween(gearIcon, 0.5, {Rotation = gearActive and 90 or (gearHover and 45 or 0)}, QUINT)
+end
+onAccent(function() if gearActive then updateGear() end end)
+gearBtn.MouseEnter:Connect(function() gearHover = true updateGear() end)
+gearBtn.MouseLeave:Connect(function() gearHover = false updateGear() end)
+gearBtn.Activated:Connect(function()
+	local st = Hub.SettingsTab
+	if not st then return end
+	if Hub.Current == st then
+		selectTab(Hub.Previous or Hub.Tabs[1])
+	else
+		selectTab(st)
+	end
+end)
+onTabChanged = function()
+	gearActive = (Hub.Current ~= nil and Hub.Current == Hub.SettingsTab)
+	updateGear()
 end
 
 ----------------------------------------------------------------
@@ -823,7 +890,7 @@ local function attach(obj, parent, rowKey)
 			local full = bl.AbsoluteContentSize.Y + 16
 			clip.AutomaticSize = Enum.AutomaticSize.None
 			clip.Size = UDim2.new(1, 0, 0, cur)
-			local tw = tween(clip, 0.28, {Size = UDim2.new(1, 0, 0, isOpen and full or 0)}, QUINT)
+			local tw = tween(clip, 0.35, {Size = UDim2.new(1, 0, 0, isOpen and full or 0)}, QUINT, Enum.EasingDirection.InOut)
 			tw.Completed:Connect(function(state)
 				if state == Enum.PlaybackState.Completed and isOpen then
 					clip.AutomaticSize = Enum.AutomaticSize.Y
@@ -839,12 +906,12 @@ end
 ----------------------------------------------------------------
 -- Tab
 ----------------------------------------------------------------
-function Hub:AddTab(name)
-	local tab = {Name = name}
+function Hub:AddTab(name, hidden)
+	local tab = {Name = name, Hidden = hidden}
 
 	tab.Button = new("TextButton", {
 		Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Text = "",
-		AutoButtonColor = false, LayoutOrder = #Hub.Tabs + 1, Parent = sidebar,
+		AutoButtonColor = false, LayoutOrder = #Hub.Tabs + 1, Visible = not hidden, Parent = sidebar,
 	})
 	tab.Label = new("TextLabel", {
 		Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(16, 0), BackgroundTransparency = 1,
@@ -893,7 +960,7 @@ local bubble = new("TextButton", {
 	ClipsDescendants = true, Visible = false, Parent = gui,
 }, {pill()})
 accent(bubble, "BackgroundColor3")
-new("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 2, Transparency = 0.6, Parent = bubble})
+local bubbleStroke = new("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 2, Transparency = 0.6, Parent = bubble})
 for _, off in ipairs({-6, 0, 6}) do
 	new("Frame", {
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, off),
@@ -975,7 +1042,8 @@ end)
 ----------------------------------------------------------------
 -- SETTINGS: tampilan & kontrol
 ----------------------------------------------------------------
-local settings = Hub:AddTab("Settings")
+local settings = Hub:AddTab("Settings", true)
+Hub.SettingsTab = settings
 
 local ACCENTS = {
 	Oranye = Color3.fromRGB(255, 120, 40), Biru = Color3.fromRGB(60, 140, 255),
