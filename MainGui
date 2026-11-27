@@ -1,0 +1,1166 @@
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local player = Players.LocalPlayer
+
+----------------------------------------------------------------
+-- Tema, setting & registry (supaya bisa diubah live dari Settings)
+----------------------------------------------------------------
+local THEME = {
+	Bg = Color3.fromRGB(24, 22, 17),
+	Item = Color3.fromRGB(40, 38, 30),
+	Item2 = Color3.fromRGB(33, 31, 25),
+	ItemHover = Color3.fromRGB(58, 55, 43),
+	Popup = Color3.fromRGB(32, 30, 24),
+	Stroke = Color3.fromRGB(58, 55, 44),
+	Off = Color3.fromRGB(70, 67, 56),
+	Accent = Color3.fromRGB(255, 120, 40),
+	AccentDim = Color3.fromRGB(80, 45, 22),
+	Text = Color3.fromRGB(235, 235, 235),
+	SubText = Color3.fromRGB(150, 150, 150),
+}
+
+local Settings = {Anim = true, GroupT = 0, SurfT = 0, CornerR = 8}
+local Surfaces, Corners = {}, {}
+local accentCallbacks, themeCallbacks = {}, {}
+local isBinding = false
+
+-- warna aksen (slider, toggle, tombol, garis, tab aktif)
+local function onAccent(fn)
+	fn()
+	table.insert(accentCallbacks, fn)
+end
+local function accent(obj, prop)
+	onAccent(function() obj[prop] = THEME.Accent end)
+end
+local function setAccent(c)
+	THEME.Accent = c
+	THEME.AccentDim = c:Lerp(THEME.Bg, 0.72)
+	for _, fn in ipairs(accentCallbacks) do fn() end
+end
+
+-- warna GUI / tema (latar window, kotak menu, popup, garis tepi)
+local function themed(obj, prop, key)
+	local function fn() obj[prop] = THEME[key] end
+	fn()
+	table.insert(themeCallbacks, fn)
+end
+local function applyTheme(preset)
+	for k, v in pairs(preset) do THEME[k] = v end
+	for _, fn in ipairs(themeCallbacks) do fn() end
+	setAccent(THEME.Accent) -- hitung ulang warna turunan aksen
+end
+
+local function new(class, props, children)
+	local inst = Instance.new(class)
+	for k, v in pairs(props or {}) do inst[k] = v end
+	for _, c in ipairs(children or {}) do c.Parent = inst end
+	return inst
+end
+
+local function corner(r) return new("UICorner", {CornerRadius = UDim.new(0, r or 6)}) end
+local function pill() return new("UICorner", {CornerRadius = UDim.new(1, 0)}) end
+local function rcorner(extra)
+	local c = new("UICorner", {CornerRadius = UDim.new(0, math.max(0, Settings.CornerR + (extra or 0)))})
+	table.insert(Corners, {c, extra or 0})
+	return c
+end
+local function surface(obj)
+	obj.BackgroundTransparency = Settings.SurfT
+	table.insert(Surfaces, obj)
+	return obj
+end
+local function stroke(color, t)
+	local s = new("UIStroke", {Color = color or THEME.Stroke, Thickness = t or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+	if not color then themed(s, "Color", "Stroke") end
+	return s
+end
+local function list(p) return new("UIListLayout", {Padding = UDim.new(0, p), SortOrder = Enum.SortOrder.LayoutOrder}) end
+local function pad(t, r, b, l)
+	return new("UIPadding", {
+		PaddingTop = UDim.new(0, t), PaddingRight = UDim.new(0, r or t),
+		PaddingBottom = UDim.new(0, b or t), PaddingLeft = UDim.new(0, l or r or t),
+	})
+end
+
+local function tween(obj, time, props, style, dir)
+	if not Settings.Anim then time = 0 end
+	local tw = TweenService:Create(obj, TweenInfo.new(time, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+	tw:Play()
+	return tw
+end
+local QUINT, BACK = Enum.EasingStyle.Quint, Enum.EasingStyle.Back
+
+local function isPointer(i)
+	return i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch
+end
+local function isMove(i)
+	return i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch
+end
+local function offsetPos(p, dy)
+	return UDim2.new(p.X.Scale, p.X.Offset, p.Y.Scale, p.Y.Offset + dy)
+end
+
+local function drag(handle, onStart, onMove, onEnd)
+	local active, origin = false, nil
+	handle.InputBegan:Connect(function(i)
+		if isPointer(i) then
+			active, origin = true, i.Position
+			if onStart then onStart() end
+			i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then
+					active = false
+					if onEnd then onEnd() end
+				end
+			end)
+		end
+	end)
+	UIS.InputChanged:Connect(function(i)
+		if active and isMove(i) then onMove(i.Position - origin) end
+	end)
+end
+
+----------------------------------------------------------------
+-- Window utama (CanvasGroup supaya bisa fade halus)
+----------------------------------------------------------------
+local gui = new("ScreenGui", {
+	Name = "HubGui", ResetOnSpawn = false, DisplayOrder = 100,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = player:WaitForChild("PlayerGui"),
+})
+
+local main = new("CanvasGroup", {
+	Size = UDim2.fromOffset(560, 340),
+	Position = UDim2.new(0.5, -280, 0.5, -170),
+	BorderSizePixel = 0, Active = true, Parent = gui,
+}, {rcorner(4)})
+local mainStroke = stroke()
+mainStroke.Parent = main
+themed(main, "BackgroundColor3", "Bg")
+surface(main)
+
+-- lapisan gradasi warna (campur 2 warna), dikontrol dari Settings
+local Grad = {On = false, A = Color3.fromRGB(120, 80, 160), B = Color3.fromRGB(235, 130, 60), Angle = 45, Strength = 60}
+local gradLayer = new("Frame", {
+	Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
+	BackgroundTransparency = 1, BorderSizePixel = 0, Parent = main,
+}, {rcorner(4)})
+local gradient = new("UIGradient", {
+	Rotation = Grad.Angle, Color = ColorSequence.new(Grad.A, Grad.B), Parent = gradLayer,
+})
+
+-- lapisan bayangan halus (gradasi) supaya window terlihat lebih berdimensi
+local shade = new("Frame", {
+	Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+	BorderSizePixel = 0, Parent = main,
+}, {rcorner(4)})
+new("UIGradient", {
+	Rotation = 90,
+	Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0.93), NumberSequenceKeypoint.new(1, 0.62)}),
+	Parent = shade,
+})
+
+local topbar = new("Frame", {Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Parent = main})
+local title = new("TextLabel", {
+	Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(14, 0),
+	BackgroundTransparency = 1, RichText = true, Text = "",
+	Font = Enum.Font.GothamBold, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = topbar,
+})
+onAccent(function()
+	title.Text = string.format('<font color="#%s">My Hub</font> <font color="#969696">| v6.0.0</font>', THEME.Accent:ToHex())
+end)
+
+local titleLine = new("Frame", {Size = UDim2.new(1, -16, 0, 2), Position = UDim2.fromOffset(8, 36), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = main}, {pill()})
+local titleGrad = new("UIGradient", {Parent = titleLine})
+local function refreshTitleLine()
+	titleGrad.Color = Grad.On and ColorSequence.new(Grad.A, Grad.B) or ColorSequence.new(THEME.Accent, THEME.Stroke)
+end
+onAccent(refreshTitleLine)
+
+local function applyGradient()
+	gradient.Color = ColorSequence.new(Grad.A, Grad.B)
+	gradient.Rotation = Grad.Angle
+	tween(gradLayer, 0.35, {BackgroundTransparency = Grad.On and (1 - Grad.Strength / 100) or 1})
+	refreshTitleLine()
+end
+
+local closeBtn = new("TextButton", {
+	Size = UDim2.fromOffset(26, 26), Position = UDim2.new(1, -34, 0, 5),
+	Text = "X", Font = Enum.Font.GothamBold,
+	TextSize = 12, TextColor3 = THEME.SubText, AutoButtonColor = false, Parent = topbar,
+}, {corner(7)})
+themed(closeBtn, "BackgroundColor3", "Item")
+closeBtn.MouseEnter:Connect(function() tween(closeBtn, 0.15, {BackgroundColor3 = Color3.fromRGB(200, 60, 50), TextColor3 = Color3.new(1, 1, 1)}) end)
+closeBtn.MouseLeave:Connect(function() tween(closeBtn, 0.15, {BackgroundColor3 = THEME.Item, TextColor3 = THEME.SubText}) end)
+
+do
+	local startPos
+	drag(topbar, function() startPos = main.Position end, function(d)
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end)
+end
+
+-- Resize handle (pojok kanan bawah)
+do
+	local MINW, MINH, MAXW, MAXH = 420, 260, 900, 620
+	local handle = new("Frame", {
+		Size = UDim2.fromOffset(24, 24), AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -2, 1, -2), BackgroundTransparency = 1, Active = true, Parent = main,
+	})
+	for _, p in ipairs({{16, 16}, {10, 16}, {16, 10}}) do
+		new("Frame", {
+			Size = UDim2.fromOffset(3, 3), Position = UDim2.fromOffset(p[1], p[2]),
+			BackgroundColor3 = THEME.SubText, BorderSizePixel = 0, Parent = handle,
+		}, {pill()})
+	end
+	local startSize
+	drag(handle, function()
+		startSize = Vector2.new(main.Size.X.Offset, main.Size.Y.Offset)
+	end, function(d)
+		main.Size = UDim2.fromOffset(
+			math.clamp(startSize.X + d.X, MINW, MAXW),
+			math.clamp(startSize.Y + d.Y, MINH, MAXH)
+		)
+	end)
+end
+
+----------------------------------------------------------------
+-- Dropdown popup (satu popup dipakai bersama)
+----------------------------------------------------------------
+local catcher = new("TextButton", {
+	Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
+	AutoButtonColor = false, Visible = false, ZIndex = 50, Parent = gui,
+})
+local popup = new("CanvasGroup", {BorderSizePixel = 0, Active = true, Parent = catcher}, {corner(9)})
+local popupStroke = stroke()
+popupStroke.Parent = popup
+themed(popup, "BackgroundColor3", "Popup")
+local search = new("TextBox", {
+	Size = UDim2.new(1, -16, 0, 26), Position = UDim2.fromOffset(8, 8),
+	Text = "", PlaceholderText = "Search",
+	PlaceholderColor3 = THEME.SubText, TextColor3 = THEME.Text, Font = Enum.Font.Gotham,
+	TextSize = 12, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, Parent = popup,
+}, {corner(6), pad(0, 8)})
+themed(search, "BackgroundColor3", "Item")
+local optList = new("ScrollingFrame", {
+	Size = UDim2.new(1, -16, 1, -48), Position = UDim2.fromOffset(8, 40),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = popup,
+}, {list(3)})
+accent(optList, "ScrollBarImageColor3")
+
+local currentButtons = {}
+local popToken = 0
+
+local function closePopup()
+	if not catcher.Visible then return end
+	popToken += 1
+	local t = popToken
+	catcher.Interactable = false
+	tween(popup, 0.15, {GroupTransparency = 1, Position = popup.Position + UDim2.fromOffset(0, 6)}, QUINT)
+	tween(popupStroke, 0.15, {Transparency = 1}, QUINT)
+	task.delay(0.15, function()
+		if popToken == t then catcher.Visible = false end
+	end)
+end
+catcher.Activated:Connect(closePopup)
+
+search:GetPropertyChangedSignal("Text"):Connect(function()
+	local q = search.Text:lower()
+	for name, b in pairs(currentButtons) do
+		b.Visible = q == "" or name:lower():find(q, 1, true) ~= nil
+	end
+end)
+
+local function openPopup(anchor, options, selected, multi, onChange)
+	for _, c in ipairs(optList:GetChildren()) do
+		if c:IsA("TextButton") then c:Destroy() end
+	end
+	currentButtons = {}
+	search.Text = ""
+
+	local function refresh()
+		for name, b in pairs(currentButtons) do
+			local on = selected[name] == true
+			tween(b, 0.12, {BackgroundColor3 = on and THEME.AccentDim or THEME.Item, TextColor3 = on and THEME.Accent or THEME.Text})
+		end
+	end
+
+	for idx, name in ipairs(options) do
+		local on = selected[name] == true
+		local b = new("TextButton", {
+			Size = UDim2.new(1, 0, 0, 27), BackgroundColor3 = on and THEME.AccentDim or THEME.Item, Text = name,
+			Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = on and THEME.Accent or THEME.Text,
+			TextXAlignment = Enum.TextXAlignment.Left, AutoButtonColor = false,
+			LayoutOrder = idx, Parent = optList,
+		}, {corner(6), pad(0, 8)})
+		currentButtons[name] = b
+		b.Activated:Connect(function()
+			if multi then
+				selected[name] = (not selected[name]) or nil
+			else
+				for k in pairs(selected) do selected[k] = nil end
+				selected[name] = true
+			end
+			refresh()
+			onChange()
+			if not multi then closePopup() end
+		end)
+	end
+
+	local w = 190
+	local h = math.min(#options * 30 + 50, 260)
+	popup.Size = UDim2.fromOffset(w, h)
+
+	local ap, as = anchor.AbsolutePosition, anchor.AbsoluteSize
+	local screen = gui.AbsoluteSize
+	local x = math.clamp(ap.X + as.X - w, 8, math.max(8, screen.X - w - 8))
+	local y = ap.Y + as.Y + 4
+	if y + h > screen.Y - 8 then y = ap.Y - h - 4 end
+	y = math.max(8, y)
+
+	popToken += 1
+	catcher.Interactable = true
+	popup.GroupTransparency = 1
+	popupStroke.Transparency = 1
+	popup.Position = UDim2.fromOffset(x, y + 8)
+	catcher.Visible = true
+	tween(popup, 0.22, {GroupTransparency = 0, Position = UDim2.fromOffset(x, y)}, QUINT)
+	tween(popupStroke, 0.22, {Transparency = 0}, QUINT)
+end
+
+----------------------------------------------------------------
+-- Notifikasi (toast) pojok kanan bawah
+----------------------------------------------------------------
+local toastHolder = new("Frame", {
+	AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
+	Size = UDim2.fromOffset(250, 300), BackgroundTransparency = 1, Parent = gui,
+}, {new("UIListLayout", {
+	Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+	VerticalAlignment = Enum.VerticalAlignment.Bottom,
+	HorizontalAlignment = Enum.HorizontalAlignment.Right,
+})})
+
+local function Notify(heading, text, duration)
+	local outer = new("Frame", {Size = UDim2.new(1, 0, 0, 60), BackgroundTransparency = 1, Parent = toastHolder})
+	local card = new("CanvasGroup", {
+		Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(270, 0), GroupTransparency = 1,
+		BackgroundColor3 = THEME.Popup, BorderSizePixel = 0, Parent = outer,
+	}, {corner(9)})
+	local st = new("UIStroke", {
+		Color = THEME.Stroke, Thickness = 1, Transparency = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = card,
+	})
+	new("Frame", {
+		Size = UDim2.new(0, 3, 1, -18), Position = UDim2.fromOffset(9, 9),
+		BackgroundColor3 = THEME.Accent, BorderSizePixel = 0, Parent = card,
+	}, {pill()})
+	new("TextLabel", {
+		Size = UDim2.new(1, -30, 0, 16), Position = UDim2.fromOffset(22, 8), BackgroundTransparency = 1,
+		Text = heading, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.Text,
+		TextXAlignment = Enum.TextXAlignment.Left, Parent = card,
+	})
+	new("TextLabel", {
+		Size = UDim2.new(1, -30, 0, 28), Position = UDim2.fromOffset(22, 26), BackgroundTransparency = 1,
+		Text = text, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.SubText,
+		TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Parent = card,
+	})
+	tween(card, 0.4, {Position = UDim2.fromOffset(0, 0), GroupTransparency = 0}, QUINT)
+	tween(st, 0.4, {Transparency = 0}, QUINT)
+	task.delay(duration or 3, function()
+		if not outer.Parent then return end
+		tween(card, 0.3, {Position = UDim2.fromOffset(270, 0), GroupTransparency = 1}, QUINT)
+		tween(st, 0.3, {Transparency = 1}, QUINT)
+		task.delay(0.32, function() outer:Destroy() end)
+	end)
+end
+
+----------------------------------------------------------------
+-- Sidebar: selector geser, search, footer profil
+----------------------------------------------------------------
+local selector = new("Frame", {
+	Size = UDim2.fromOffset(140, 32), Position = UDim2.fromOffset(8, 82),
+	BorderSizePixel = 0, Visible = false, Parent = main,
+}, {rcorner(-2)})
+themed(selector, "BackgroundColor3", "Item")
+surface(selector)
+local selBar = new("Frame", {
+	Size = UDim2.fromOffset(3, 16), AnchorPoint = Vector2.new(0, 0.5),
+	Position = UDim2.new(0, 5, 0.5, 0), BorderSizePixel = 0, Parent = selector,
+}, {pill()})
+accent(selBar, "BackgroundColor3")
+
+local tabSearch = new("TextBox", {
+	Size = UDim2.fromOffset(140, 28), Position = UDim2.fromOffset(8, 46),
+	Text = "", PlaceholderText = "Search",
+	PlaceholderColor3 = THEME.SubText, TextColor3 = THEME.Text, Font = Enum.Font.Gotham,
+	TextSize = 12, ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left, Parent = main,
+}, {rcorner(-2), pad(0, 10)})
+themed(tabSearch, "BackgroundColor3", "Item")
+surface(tabSearch)
+
+local sidebar = new("ScrollingFrame", {
+	Size = UDim2.new(0, 140, 1, -140), Position = UDim2.fromOffset(8, 82),
+	BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
+	AutomaticCanvasSize = Enum.AutomaticSize.Y, CanvasSize = UDim2.new(), Parent = main,
+}, {list(4)})
+
+local footer = new("Frame", {
+	AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -8),
+	Size = UDim2.fromOffset(140, 42), BorderSizePixel = 0, Parent = main,
+}, {rcorner(-2), stroke()})
+themed(footer, "BackgroundColor3", "Item")
+surface(footer)
+local avatar = new("ImageLabel", {
+	Size = UDim2.fromOffset(28, 28), Position = UDim2.fromOffset(7, 7), Parent = footer,
+}, {pill()})
+themed(avatar, "BackgroundColor3", "Off")
+task.spawn(function()
+	local ok, img = pcall(Players.GetUserThumbnailAsync, Players, player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+	if ok then avatar.Image = img end
+end)
+new("TextLabel", {
+	Size = UDim2.new(1, -44, 0, 16), Position = UDim2.fromOffset(40, 6), BackgroundTransparency = 1,
+	Text = player.DisplayName, Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = THEME.Text,
+	TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = footer,
+})
+new("TextLabel", {
+	Size = UDim2.new(1, -44, 0, 14), Position = UDim2.fromOffset(40, 22), BackgroundTransparency = 1,
+	Text = "@" .. player.Name, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = THEME.SubText,
+	TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = footer,
+})
+
+local content = new("Frame", {
+	Size = UDim2.new(1, -168, 1, -62), Position = UDim2.fromOffset(158, 46),
+	BackgroundTransparency = 1, Parent = main,
+})
+
+local Hub = {Tabs = {}, Current = nil, Notify = Notify}
+
+local function moveSelector(animate)
+	local c = Hub.Current
+	if not c or not c.Button.Visible then selector.Visible = false return end
+	selector.Visible = true
+	local pos = UDim2.fromOffset(8, c.Button.AbsolutePosition.Y - main.AbsolutePosition.Y)
+	if animate then tween(selector, 0.3, {Position = pos}, QUINT) else selector.Position = pos end
+end
+local function moveSelectorLater(animate)
+	task.defer(function() task.wait() moveSelector(animate) end)
+end
+
+tabSearch:GetPropertyChangedSignal("Text"):Connect(function()
+	local q = tabSearch.Text:lower()
+	for _, t in ipairs(Hub.Tabs) do
+		t.Button.Visible = q == "" or t.Name:lower():find(q, 1, true) ~= nil
+	end
+	moveSelectorLater(true)
+end)
+sidebar:GetPropertyChangedSignal("CanvasPosition"):Connect(function() moveSelector(false) end)
+
+local function selectTab(tab, instant)
+	if Hub.Current == tab then return end
+	closePopup()
+	local old = Hub.Current
+	if old then
+		old.Holder.Visible = false
+		tween(old.Label, 0.2, {TextColor3 = THEME.SubText})
+	end
+	Hub.Current = tab
+	tween(tab.Label, 0.2, {TextColor3 = THEME.Text})
+	tab.Holder.Visible = true
+	if instant then
+		tab.Holder.GroupTransparency, tab.Holder.Position = 0, UDim2.fromOffset(0, 0)
+	else
+		tab.Holder.GroupTransparency = 1
+		tab.Holder.Position = UDim2.fromOffset(0, 12)
+		tween(tab.Holder, 0.3, {GroupTransparency = 0, Position = UDim2.fromOffset(0, 0)}, QUINT)
+	end
+	moveSelector(not instant)
+end
+
+----------------------------------------------------------------
+-- Komponen elemen (dipakai tab & section)
+----------------------------------------------------------------
+local function row(parent, title, desc, key, order)
+	key = key or "Item"
+	local h = desc and 50 or 36
+	local f = new("Frame", {
+		Size = UDim2.new(1, 0, 0, h), BorderSizePixel = 0, LayoutOrder = order, Parent = parent,
+	}, {rcorner(-2), stroke()})
+	themed(f, "BackgroundColor3", key)
+	surface(f)
+	f.MouseEnter:Connect(function() tween(f, 0.15, {BackgroundColor3 = THEME[key]:Lerp(THEME.ItemHover, 0.6)}) end)
+	f.MouseLeave:Connect(function() tween(f, 0.15, {BackgroundColor3 = THEME[key]}) end)
+	new("TextLabel", {
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(12, desc and 7 or 0),
+		Size = UDim2.new(1, -180, 0, desc and 17 or h), Text = title,
+		Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = THEME.Text,
+		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f,
+	})
+	if desc then
+		new("TextLabel", {
+			BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 26),
+			Size = UDim2.new(1, -180, 0, 16), Text = desc,
+			Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.SubText,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = f,
+		})
+	end
+	return f
+end
+
+local function attach(obj, parent, rowKey)
+	local n = 0
+	local function nx() n += 1 return n end
+
+	function obj:AddLabel(text)
+		local l = new("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Text = text,
+			Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.SubText,
+			TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nx(), Parent = parent,
+		})
+		return {Set = function(_, t) l.Text = t end}
+	end
+
+	function obj:AddToggle(cfg)
+		local state = cfg.Default or false
+		local r = row(parent, cfg.Title, cfg.Desc, rowKey, nx())
+		local track = new("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(40, 20), Parent = r,
+		}, {pill()})
+		onAccent(function() track.BackgroundColor3 = state and THEME.Accent or THEME.Off end)
+		local knob = new("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(16, 16),
+			Position = state and UDim2.new(1, -18, 0.5, 0) or UDim2.new(0, 2, 0.5, 0),
+			BackgroundColor3 = Color3.new(1, 1, 1), Parent = track,
+		}, {pill()})
+		local function apply(v, fire)
+			state = v
+			tween(knob, 0.25, {Position = v and UDim2.new(1, -18, 0.5, 0) or UDim2.new(0, 2, 0.5, 0)}, BACK)
+			tween(track, 0.2, {BackgroundColor3 = v and THEME.Accent or THEME.Off})
+			if fire and cfg.Callback then task.spawn(cfg.Callback, v) end
+		end
+		local click = new("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", Parent = r})
+		click.Activated:Connect(function() apply(not state, true) end)
+		return {Set = function(_, v) apply(v, false) end, Get = function() return state end}
+	end
+
+	function obj:AddButton(cfg)
+		local r = row(parent, cfg.Title, cfg.Desc, rowKey, nx())
+		local b = new("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(88, 26),
+			Text = cfg.Button or "Jalankan", Font = Enum.Font.GothamBold, TextSize = 12,
+			TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false, Parent = r,
+		}, {corner(7)})
+		accent(b, "BackgroundColor3")
+		b.MouseEnter:Connect(function() tween(b, 0.15, {BackgroundColor3 = THEME.Accent:Lerp(Color3.new(1, 1, 1), 0.18)}) end)
+		b.MouseLeave:Connect(function() tween(b, 0.15, {BackgroundColor3 = THEME.Accent}) end)
+		b.MouseButton1Down:Connect(function() tween(b, 0.08, {Size = UDim2.fromOffset(82, 24)}) end)
+		b.MouseButton1Up:Connect(function() tween(b, 0.2, {Size = UDim2.fromOffset(88, 26)}, BACK) end)
+		b.Activated:Connect(function()
+			if cfg.Callback then task.spawn(cfg.Callback) end
+		end)
+	end
+
+	function obj:AddSlider(cfg)
+		local min, max, step = cfg.Min or 0, cfg.Max or 100, cfg.Step or 1
+		local value = math.clamp(cfg.Default or min, min, max)
+		local r = row(parent, cfg.Title, cfg.Desc, rowKey, nx())
+		local hit = new("TextButton", {
+			Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.fromOffset(100, 26), Parent = r,
+		})
+		local bar = new("Frame", {
+			AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5),
+			Size = UDim2.new(1, 0, 0, 6), Parent = hit,
+		}, {pill()})
+		themed(bar, "BackgroundColor3", "Off")
+		local fill = new("Frame", {Size = UDim2.fromScale(0, 1), Parent = bar}, {pill()})
+		accent(fill, "BackgroundColor3")
+		local valLbl = new("TextBox", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -118, 0.5, 0),
+			Size = UDim2.fromOffset(50, 22), Text = "", ClearTextOnFocus = false,
+			Font = Enum.Font.GothamBold, TextSize = 12,
+			TextXAlignment = Enum.TextXAlignment.Center, Parent = r,
+		}, {corner(6), stroke()})
+		themed(valLbl, "BackgroundColor3", "Bg")
+		accent(valLbl, "TextColor3")
+		local valStroke = valLbl:FindFirstChildOfClass("UIStroke")
+		local function set(v, fire)
+			v = math.clamp(math.floor((v - min) / step + 0.5) * step + min, min, max)
+			value = v
+			tween(fill, 0.08, {Size = UDim2.fromScale((v - min) / (max - min), 1)})
+			valLbl.Text = tostring(math.floor(v * 100 + 0.5) / 100)
+			if fire and cfg.Callback then task.spawn(cfg.Callback, v) end
+		end
+		set(value, false)
+		valLbl.Focused:Connect(function() tween(valStroke, 0.15, {Color = THEME.Accent}) end)
+		valLbl.FocusLost:Connect(function()
+			tween(valStroke, 0.15, {Color = THEME.Stroke})
+			local num = tonumber(valLbl.Text)
+			if num then
+				set(num, true)
+			else
+				valLbl.Text = tostring(math.floor(value * 100 + 0.5) / 100)
+			end
+		end)
+		local function fromX(x)
+			set(min + math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1) * (max - min), true)
+		end
+		local dragging = false
+		hit.InputBegan:Connect(function(i)
+			if isPointer(i) then dragging = true fromX(i.Position.X) end
+		end)
+		UIS.InputChanged:Connect(function(i)
+			if dragging and isMove(i) then fromX(i.Position.X) end
+		end)
+		UIS.InputEnded:Connect(function(i)
+			if isPointer(i) then dragging = false end
+		end)
+		return {Set = function(_, v) set(v, false) end, Get = function() return value end}
+	end
+
+	function obj:AddDropdown(cfg)
+		local multi = cfg.Multi or false
+		local options = cfg.Options or {}
+		local selected = {}
+		if multi then
+			for _, name in ipairs(cfg.Default or {}) do selected[name] = true end
+		elseif cfg.Default then
+			selected[cfg.Default] = true
+		end
+
+		local r = row(parent, cfg.Title, cfg.Desc, rowKey, nx())
+		local btn = new("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(140, 26),
+			Text = "", AutoButtonColor = false, Parent = r,
+		}, {corner(7), stroke()})
+		themed(btn, "BackgroundColor3", "Bg")
+		local lbl = new("TextLabel", {
+			Size = UDim2.new(1, -26, 1, 0), Position = UDim2.fromOffset(10, 0),
+			BackgroundTransparency = 1, Font = Enum.Font.Gotham, TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = btn,
+		})
+		new("TextLabel", {
+			Size = UDim2.fromOffset(18, 26), Position = UDim2.new(1, -20, 0, 0),
+			BackgroundTransparency = 1, Text = "v", Font = Enum.Font.GothamBold,
+			TextSize = 11, TextColor3 = THEME.SubText, Parent = btn,
+		})
+
+		local function result()
+			local out = {}
+			for _, name in ipairs(options) do
+				if selected[name] then table.insert(out, name) end
+			end
+			return out
+		end
+		local function updateText()
+			local res = result()
+			if #res == 0 then
+				lbl.Text, lbl.TextColor3 = cfg.Placeholder or "Pilih...", THEME.SubText
+			elseif multi then
+				lbl.Text = #res <= 2 and table.concat(res, ", ") or (#res .. " dipilih")
+				lbl.TextColor3 = THEME.Text
+			else
+				lbl.Text, lbl.TextColor3 = res[1], THEME.Text
+			end
+		end
+		local function fire()
+			updateText()
+			if cfg.Callback then task.spawn(cfg.Callback, multi and result() or result()[1]) end
+		end
+		updateText()
+
+		btn.MouseEnter:Connect(function() tween(btn, 0.15, {BackgroundColor3 = THEME.Item}) end)
+		btn.MouseLeave:Connect(function() tween(btn, 0.15, {BackgroundColor3 = THEME.Bg}) end)
+		btn.Activated:Connect(function()
+			openPopup(btn, options, selected, multi, fire)
+		end)
+		return {Get = function() return multi and result() or result()[1] end}
+	end
+
+	function obj:AddKeybind(cfg)
+		local key = cfg.Default
+		local listening = false
+		local r = row(parent, cfg.Title, cfg.Desc, rowKey, nx())
+		local btn = new("TextButton", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(110, 26), Text = "", AutoButtonColor = false, Parent = r,
+		}, {corner(7), stroke()})
+		themed(btn, "BackgroundColor3", "Bg")
+		local lbl = new("TextLabel", {
+			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+			Font = Enum.Font.GothamBold, TextSize = 11, Parent = btn,
+		})
+		local function refresh()
+			lbl.Text = listening and "Tekan tombol..." or (key and key.Name or "Kosong")
+			lbl.TextColor3 = listening and THEME.Accent or THEME.Text
+		end
+		refresh()
+		btn.MouseEnter:Connect(function() tween(btn, 0.15, {BackgroundColor3 = THEME.Item}) end)
+		btn.MouseLeave:Connect(function() tween(btn, 0.15, {BackgroundColor3 = THEME.Bg}) end)
+		btn.Activated:Connect(function()
+			listening = true
+			isBinding = true
+			refresh()
+		end)
+		UIS.InputBegan:Connect(function(input, gp)
+			if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+			if listening then
+				listening = false
+				task.defer(function() isBinding = false end)
+				if input.KeyCode == Enum.KeyCode.Backspace then
+					key = nil
+					if cfg.Changed then task.spawn(cfg.Changed, nil) end
+				elseif input.KeyCode ~= Enum.KeyCode.Escape then
+					key = input.KeyCode
+					if cfg.Changed then task.spawn(cfg.Changed, key) end
+				end
+				refresh()
+			elseif not gp and key and input.KeyCode == key and cfg.Callback then
+				task.spawn(cfg.Callback)
+			end
+		end)
+		return {Get = function() return key end}
+	end
+
+	function obj:AddInput(cfg)
+		local r = row(parent, cfg.Title, cfg.Desc, rowKey, nx())
+		local box = new("TextBox", {
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+			Size = UDim2.fromOffset(140, 26), Text = cfg.Default or "",
+			PlaceholderText = cfg.Placeholder or "Ketik...", PlaceholderColor3 = THEME.SubText,
+			TextColor3 = THEME.Text, Font = Enum.Font.Gotham, TextSize = 11, ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Left, Parent = r,
+		}, {corner(7), stroke(), pad(0, 8)})
+		themed(box, "BackgroundColor3", "Bg")
+		local st = box:FindFirstChildOfClass("UIStroke")
+		box.Focused:Connect(function() tween(st, 0.15, {Color = THEME.Accent}) end)
+		box.FocusLost:Connect(function(enter)
+			tween(st, 0.15, {Color = THEME.Stroke})
+			if cfg.Callback then task.spawn(cfg.Callback, box.Text, enter) end
+		end)
+		return {Get = function() return box.Text end, Set = function(_, t) box.Text = t end}
+	end
+
+	-- Baris kartu statistik (angka besar + nama kecil)
+	function obj:AddStats(names)
+		local count = #names
+		local holder = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 56), BackgroundTransparency = 1, LayoutOrder = nx(), Parent = parent,
+		}, {new("UIListLayout", {
+			FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+		})})
+		local values = {}
+		for i, name in ipairs(names) do
+			local card = new("Frame", {
+				Size = UDim2.new(1 / count, -6 * (count - 1) / count, 1, 0),
+				BorderSizePixel = 0, LayoutOrder = i, Parent = holder,
+			}, {rcorner(-2), stroke()})
+			themed(card, "BackgroundColor3", rowKey)
+			surface(card)
+			values[name] = new("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 6), BackgroundTransparency = 1,
+				Text = "-", Font = Enum.Font.GothamBold, TextSize = 18, Parent = card,
+			})
+			accent(values[name], "TextColor3")
+			new("TextLabel", {
+				Size = UDim2.new(1, 0, 0, 14), Position = UDim2.fromOffset(0, 34), BackgroundTransparency = 1,
+				Text = name, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = THEME.SubText, Parent = card,
+			})
+		end
+		return {Set = function(_, name, text) if values[name] then values[name].Text = text end end}
+	end
+
+	-- Section: seluruh baris header bisa diklik, animasi tinggi halus
+	function obj:AddSection(title, open)
+		local sec = {}
+		local isOpen = open or false
+		local holder = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BorderSizePixel = 0, LayoutOrder = nx(), Parent = parent,
+		}, {rcorner(-2), stroke(), list(0)})
+		themed(holder, "BackgroundColor3", "Item")
+		surface(holder)
+
+		local header = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = 0, Parent = holder,
+		})
+		new("TextLabel", {
+			Size = UDim2.new(1, -44, 1, 0), Position = UDim2.fromOffset(12, 0), BackgroundTransparency = 1,
+			Text = title, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = THEME.Text,
+			TextXAlignment = Enum.TextXAlignment.Left, Parent = header,
+		})
+		local arrow = new("TextLabel", {
+			Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(1, -22, 0.5, 0), BackgroundTransparency = 1, Text = ">",
+			Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.SubText,
+			Rotation = isOpen and 90 or 0, Parent = header,
+		})
+		-- tombol transparan menutupi SELURUH header (kiri sampai kanan)
+		local hit = new("TextButton", {
+			Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
+			AutoButtonColor = false, ZIndex = 5, Parent = header,
+		})
+
+		local clip = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = isOpen and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+			BackgroundTransparency = 1, ClipsDescendants = true, LayoutOrder = 1, Parent = holder,
+		})
+		local bl = list(6)
+		local body = new("Frame", {
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+			BackgroundTransparency = 1, Parent = clip,
+		}, {bl, pad(8)})
+
+		hit.Activated:Connect(function()
+			isOpen = not isOpen
+			tween(arrow, 0.25, {Rotation = isOpen and 90 or 0}, QUINT)
+			local cur = clip.AbsoluteSize.Y
+			local full = bl.AbsoluteContentSize.Y + 16
+			clip.AutomaticSize = Enum.AutomaticSize.None
+			clip.Size = UDim2.new(1, 0, 0, cur)
+			local tw = tween(clip, 0.28, {Size = UDim2.new(1, 0, 0, isOpen and full or 0)}, QUINT)
+			tw.Completed:Connect(function(state)
+				if state == Enum.PlaybackState.Completed and isOpen then
+					clip.AutomaticSize = Enum.AutomaticSize.Y
+				end
+			end)
+		end)
+
+		attach(sec, body, "Item2")
+		return sec
+	end
+end
+
+----------------------------------------------------------------
+-- Tab
+----------------------------------------------------------------
+function Hub:AddTab(name)
+	local tab = {Name = name}
+
+	tab.Button = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Text = "",
+		AutoButtonColor = false, LayoutOrder = #Hub.Tabs + 1, Parent = sidebar,
+	})
+	tab.Label = new("TextLabel", {
+		Size = UDim2.new(1, -16, 1, 0), Position = UDim2.fromOffset(16, 0), BackgroundTransparency = 1,
+		Text = name, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = THEME.SubText,
+		TextXAlignment = Enum.TextXAlignment.Left, Parent = tab.Button,
+	})
+	tab.Button.MouseEnter:Connect(function()
+		if Hub.Current ~= tab then tween(tab.Label, 0.15, {TextColor3 = THEME.Text:Lerp(THEME.SubText, 0.4)}) end
+	end)
+	tab.Button.MouseLeave:Connect(function()
+		if Hub.Current ~= tab then tween(tab.Label, 0.15, {TextColor3 = THEME.SubText}) end
+	end)
+
+	tab.Holder = new("CanvasGroup", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false, Parent = content,
+	})
+	tab.Page = new("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+		ScrollBarThickness = 3, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(), Parent = tab.Holder,
+	}, {list(6), pad(2, 8, 4, 3)})
+	accent(tab.Page, "ScrollBarImageColor3")
+	new("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Text = name,
+		Font = Enum.Font.GothamBold, TextSize = 20, TextColor3 = THEME.Text,
+		TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = -1, Parent = tab.Page,
+	})
+
+	tab.Button.Activated:Connect(function() selectTab(tab) end)
+	attach(tab, tab.Page, "Item")
+
+	table.insert(Hub.Tabs, tab)
+	if not Hub.Current then
+		selectTab(tab, true)
+		moveSelectorLater(false)
+	end
+	return tab
+end
+
+----------------------------------------------------------------
+-- Bubble bulat + animasi buka/tutup (fade + geser halus)
+----------------------------------------------------------------
+local bubble = new("TextButton", {
+	Size = UDim2.fromOffset(0, 0), AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0, 43, 0.5, 0), Text = "", AutoButtonColor = false,
+	ClipsDescendants = true, Visible = false, Parent = gui,
+}, {pill()})
+accent(bubble, "BackgroundColor3")
+new("UIStroke", {Color = Color3.new(1, 1, 1), Thickness = 2, Transparency = 0.6, Parent = bubble})
+for _, off in ipairs({-6, 0, 6}) do
+	new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, off),
+		Size = UDim2.fromOffset(20, 3), BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0, Parent = bubble,
+	}, {pill()})
+end
+
+local token = 0
+local isOpen = true
+local restPos = main.Position
+local shownHint = false
+
+local function setVisible(v)
+	if v == isOpen then return end
+	isOpen = v
+	token += 1
+	local t = token
+
+	if v then
+		tween(bubble, 0.18, {Size = UDim2.fromOffset(0, 0)}, QUINT)
+		task.delay(0.18, function() if token == t then bubble.Visible = false end end)
+		if not main.Visible then
+			main.GroupTransparency = 1
+			mainStroke.Transparency = 1
+			main.Position = offsetPos(restPos, 22)
+			main.Visible = true
+		end
+		tween(main, 0.35, {GroupTransparency = Settings.GroupT, Position = restPos}, QUINT)
+		tween(mainStroke, 0.35, {Transparency = Settings.GroupT}, QUINT)
+		moveSelectorLater(false)
+	else
+		restPos = main.Position
+		closePopup()
+		if not shownHint then
+			shownHint = true
+			Notify("GUI disembunyikan", "Klik lingkaran atau tekan tombol menu untuk membuka lagi.", 4)
+		end
+		tween(main, 0.25, {GroupTransparency = 1, Position = offsetPos(restPos, 22)}, QUINT)
+		tween(mainStroke, 0.25, {Transparency = 1}, QUINT)
+		task.delay(0.12, function()
+			if token ~= t then return end
+			bubble.Size = UDim2.fromOffset(0, 0)
+			bubble.Visible = true
+			tween(bubble, 0.4, {Size = UDim2.fromOffset(50, 50)}, BACK)
+		end)
+		task.delay(0.26, function()
+			if token == t then
+				main.Visible = false
+				main.Position = restPos
+			end
+		end)
+	end
+end
+
+do
+	local startPos, moved = nil, false
+	drag(bubble, function()
+		moved, startPos = false, bubble.Position
+	end, function(d)
+		if d.Magnitude > 6 then moved = true end
+		if moved then
+			bubble.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end, function()
+		if not moved then setVisible(true) end
+	end)
+end
+
+closeBtn.Activated:Connect(function() setVisible(false) end)
+
+local menuKey = Enum.KeyCode.RightShift
+UIS.InputBegan:Connect(function(input, gp)
+	if not gp and not isBinding and input.KeyCode == menuKey then
+		setVisible(not isOpen)
+	end
+end)
+
+----------------------------------------------------------------
+-- SETTINGS: tampilan & kontrol
+----------------------------------------------------------------
+local settings = Hub:AddTab("Settings")
+
+local ACCENTS = {
+	Oranye = Color3.fromRGB(255, 120, 40), Biru = Color3.fromRGB(60, 140, 255),
+	Hijau = Color3.fromRGB(60, 200, 110), Ungu = Color3.fromRGB(150, 100, 255),
+	Merah = Color3.fromRGB(235, 70, 70), Pink = Color3.fromRGB(255, 100, 170),
+	Kuning = Color3.fromRGB(240, 190, 40),
+}
+
+local C = Color3.fromRGB
+local GUI_THEMES = {
+	["Gelap Hangat"] = {Bg = C(24, 22, 17), Item = C(40, 38, 30), Item2 = C(33, 31, 25), ItemHover = C(58, 55, 43), Popup = C(32, 30, 24), Stroke = C(58, 55, 44), Off = C(70, 67, 56)},
+	["Hitam"] = {Bg = C(14, 14, 16), Item = C(28, 28, 32), Item2 = C(22, 22, 26), ItemHover = C(44, 44, 50), Popup = C(20, 20, 24), Stroke = C(44, 44, 50), Off = C(62, 62, 70)},
+	["Biru Malam"] = {Bg = C(17, 21, 32), Item = C(28, 34, 52), Item2 = C(22, 28, 44), ItemHover = C(40, 48, 72), Popup = C(22, 27, 42), Stroke = C(44, 54, 82), Off = C(62, 72, 100)},
+	["Ungu Gelap"] = {Bg = C(23, 18, 32), Item = C(36, 29, 52), Item2 = C(30, 24, 44), ItemHover = C(52, 42, 74), Popup = C(29, 23, 42), Stroke = C(62, 50, 88), Off = C(78, 66, 106)},
+	["Hijau Gelap"] = {Bg = C(16, 24, 20), Item = C(26, 40, 32), Item2 = C(21, 33, 27), ItemHover = C(38, 58, 46), Popup = C(21, 31, 25), Stroke = C(44, 66, 52), Off = C(62, 86, 70)},
+	["Merah Gelap"] = {Bg = C(28, 16, 16), Item = C(46, 28, 28), Item2 = C(38, 23, 23), ItemHover = C(66, 40, 40), Popup = C(36, 22, 22), Stroke = C(74, 46, 46), Off = C(96, 62, 62)},
+}
+
+local look = settings:AddSection("Tampilan", true)
+look:AddDropdown({
+	Title = "Warna GUI", Desc = "Latar window, kotak menu, popup",
+	Options = {"Gelap Hangat", "Hitam", "Biru Malam", "Ungu Gelap", "Hijau Gelap", "Merah Gelap"},
+	Default = "Gelap Hangat",
+	Callback = function(name) if GUI_THEMES[name] then applyTheme(GUI_THEMES[name]) end end,
+})
+look:AddDropdown({
+	Title = "Warna aksen", Desc = "Slider, toggle, tombol, garis, tab aktif",
+	Options = {"Oranye", "Biru", "Hijau", "Ungu", "Merah", "Pink", "Kuning"}, Default = "Oranye",
+	Callback = function(name) if ACCENTS[name] then setAccent(ACCENTS[name]) end end,
+})
+look:AddSlider({
+	Title = "Transparansi GUI", Desc = "Seluruh window jadi lebih tembus pandang",
+	Min = 0, Max = 60, Step = 5, Default = 0,
+	Callback = function(v)
+		Settings.GroupT = v / 100
+		if main.Visible then
+			main.GroupTransparency = Settings.GroupT
+			mainStroke.Transparency = Settings.GroupT
+		end
+	end,
+})
+local bgSlider = look:AddSlider({
+	Title = "Transparansi background", Desc = "Hanya latar window & kotak menu",
+	Min = 0, Max = 80, Step = 5, Default = 0,
+	Callback = function(v)
+		Settings.SurfT = v / 100
+		for _, s in ipairs(Surfaces) do s.BackgroundTransparency = Settings.SurfT end
+	end,
+})
+look:AddSlider({
+	Title = "Kelengkungan sudut", Desc = "Makin besar makin bulat",
+	Min = 0, Max = 16, Step = 1, Default = Settings.CornerR,
+	Callback = function(v)
+		Settings.CornerR = v
+		for _, entry in ipairs(Corners) do
+			entry[1].CornerRadius = UDim.new(0, math.max(0, v + entry[2]))
+		end
+	end,
+})
+look:AddToggle({
+	Title = "Animasi halus", Desc = "Matikan kalau HP/PC terasa berat", Default = true,
+	Callback = function(on) Settings.Anim = on end,
+})
+
+local ctrl = settings:AddSection("Kontrol", true)
+ctrl:AddKeybind({
+	Title = "Tombol tampil/sembunyi", Desc = "Klik, lalu tekan tombol (Backspace = kosongkan)",
+	Default = Enum.KeyCode.RightShift,
+	Changed = function(k) menuKey = k end,
+})
+ctrl:AddLabel("Ketuk angka di samping slider untuk mengetik nilai.")
+ctrl:AddLabel("Tarik pojok kanan bawah untuk mengubah ukuran GUI.")
+ctrl:AddButton({
+	Title = "Reset posisi & ukuran", Desc = "Kembalikan window ke tengah layar", Button = "Reset",
+	Callback = function()
+		restPos = UDim2.new(0.5, -280, 0.5, -170)
+		tween(main, 0.4, {Size = UDim2.fromOffset(560, 340), Position = restPos}, QUINT)
+		Notify("Window direset", "Posisi dan ukuran kembali ke awal.", 2.5)
+	end,
+})
+ctrl:AddButton({
+	Title = "Tes notifikasi", Desc = "Lihat contoh notifikasi", Button = "Tampilkan",
+	Callback = function() Notify("Notifikasi", "Ini contoh notifikasi di pojok kanan bawah.", 3) end,
+})
+ctrl:AddButton({
+	Title = "Hapus GUI", Desc = "Menghapus GUI sepenuhnya", Button = "Hapus",
+	Callback = function() gui:Destroy() end,
+})
+
+local GRADS = {
+	["Senja"] = {Color3.fromRGB(120, 80, 160), Color3.fromRGB(235, 130, 60)},
+	["Laut"] = {Color3.fromRGB(30, 90, 200), Color3.fromRGB(30, 190, 170)},
+	["Hutan"] = {Color3.fromRGB(30, 140, 80), Color3.fromRGB(190, 200, 60)},
+	["Api"] = {Color3.fromRGB(200, 40, 40), Color3.fromRGB(250, 160, 40)},
+	["Es"] = {Color3.fromRGB(80, 200, 240), Color3.fromRGB(120, 120, 255)},
+	["Permen"] = {Color3.fromRGB(255, 110, 180), Color3.fromRGB(150, 100, 255)},
+	["Malam"] = {Color3.fromRGB(20, 30, 80), Color3.fromRGB(110, 50, 140)},
+}
+
+local gradSec = settings:AddSection("Gradasi warna (campur 2 warna)", true)
+local gradSliders = {A = {}, B = {}}
+local function syncGradSliders()
+	for _, key in ipairs({"A", "B"}) do
+		local c = Grad[key]
+		local vals = {math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)}
+		for i = 1, 3 do
+			if gradSliders[key][i] then gradSliders[key][i]:Set(vals[i]) end
+		end
+	end
+end
+gradSec:AddToggle({
+	Title = "Aktifkan gradasi", Desc = "Campur dua warna di latar window & garis judul", Default = false,
+	Callback = function(on) Grad.On = on applyGradient() end,
+})
+gradSec:AddDropdown({
+	Title = "Preset gradasi", Desc = "Pilih kombinasi warna siap pakai",
+	Options = {"Senja", "Laut", "Hutan", "Api", "Es", "Permen", "Malam"}, Default = "Senja",
+	Callback = function(name)
+		local g = GRADS[name]
+		if g then
+			Grad.A, Grad.B = g[1], g[2]
+			applyGradient()
+			syncGradSliders()
+		end
+	end,
+})
+local function addColorSliders(section, key)
+	local names = {"Merah (R)", "Hijau (G)", "Biru (B)"}
+	for i, ch in ipairs({"R", "G", "B"}) do
+		gradSliders[key][i] = section:AddSlider({
+			Title = names[i], Min = 0, Max = 255, Step = 1,
+			Default = math.floor(Grad[key][ch] * 255 + 0.5),
+			Callback = function(v)
+				local c = Grad[key]
+				local rgb = {math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5)}
+				rgb[i] = v
+				Grad[key] = Color3.fromRGB(rgb[1], rgb[2], rgb[3])
+				applyGradient()
+			end,
+		})
+	end
+end
+addColorSliders(gradSec:AddSection("Warna 1 (atur RGB)"), "A")
+addColorSliders(gradSec:AddSection("Warna 2 (atur RGB)"), "B")
+gradSec:AddSlider({
+	Title = "Sudut gradasi", Desc = "Arah campuran warna (derajat)", Min = 0, Max = 360, Step = 5, Default = Grad.Angle,
+	Callback = function(v) Grad.Angle = v applyGradient() end,
+})
+gradSec:AddSlider({
+	Title = "Intensitas gradasi", Desc = "Makin besar makin pekat", Min = 10, Max = 100, Step = 5, Default = Grad.Strength,
+	Callback = function(v) Grad.Strength = v applyGradient() end,
+})
+gradSec:AddToggle({
+	Title = "Kotak menu tembus", Desc = "Supaya gradasi terlihat di balik kotak menu", Default = false,
+	Callback = function(on)
+		Settings.SurfT = on and 0.5 or 0
+		for _, srf in ipairs(Surfaces) do
+			tween(srf, 0.3, {BackgroundTransparency = Settings.SurfT})
+		end
+		bgSlider:Set(on and 50 or 0)
+	end,
+})
+
+local custom = settings:AddSection("Warna aksen custom")
+local rgb = {255, 120, 40}
+for i, label in ipairs({"Merah (R)", "Hijau (G)", "Biru (B)"}) do
+	custom:AddSlider({
+		Title = label, Min = 0, Max = 255, Step = 1, Default = rgb[i],
+		Callback = function(v)
+			rgb[i] = v
+			setAccent(Color3.fromRGB(rgb[1], rgb[2], rgb[3]))
+		end,
+	})
+end
+custom:AddInput({
+	Title = "Kode hex", Desc = "Contoh: FF7828", Placeholder = "FF7828",
+	Callback = function(text)
+		local hex = (text:gsub("#", ""))
+		if #hex == 6 then
+			local ok, c = pcall(Color3.fromHex, hex)
+			if ok then setAccent(c) end
+		end
+	end,
+})
+
+setAccent(THEME.Accent)
+
+return Hub
